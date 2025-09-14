@@ -9,6 +9,10 @@ import { z } from "zod";
 
 import { sharedPostgresStorage } from "./storage";
 import { inngest, inngestServe } from "./inngest";
+import { metaGuideAgent } from "./agents/metaGuideAgent";
+import { metaGuideWorkflow } from "./workflows/metaGuideWorkflow";
+import { registerTelegramTrigger } from "../triggers/telegramTriggers";
+import type { TriggerInfoTelegramOnNewMessage } from "../triggers/telegramTriggers";
 
 class ProductionPinoLogger extends MastraLogger {
   protected logger: pino.Logger;
@@ -53,8 +57,8 @@ class ProductionPinoLogger extends MastraLogger {
 
 export const mastra = new Mastra({
   storage: sharedPostgresStorage,
-  agents: {},
-  workflows: {},
+  agents: { metaGuideAgent },
+  workflows: { metaGuideWorkflow },
   mcpServers: {
     allTools: new MCPServer({
       name: "allTools",
@@ -122,6 +126,38 @@ export const mastra = new Mastra({
         // 3. Establishing a publish-subscribe system for real-time monitoring
         //    through the workflow:${workflowId}:${runId} channel
       },
+      ...registerTelegramTrigger({
+        triggerType: "telegram/message",
+        handler: async (mastra: Mastra, triggerInfo: TriggerInfoTelegramOnNewMessage) => {
+          const logger = mastra.getLogger();
+          logger?.info("📝 [Telegram Trigger] Received message:", { triggerInfo });
+
+          const userName = triggerInfo.params.userName;
+          const message = triggerInfo.params.message;
+          const chatId = triggerInfo.payload?.message?.chat?.id?.toString() || "";
+          
+          // Generate unique thread ID for this user
+          const threadId = `telegram/${chatId || userName}`;
+          
+          logger?.info("📝 [Telegram Trigger] Starting workflow...", { userName, threadId, chatId });
+
+          try {
+            const run = await mastra.getWorkflow("metaGuideWorkflow").createRunAsync();
+            const result = await run.start({
+              inputData: {
+                message: message,
+                threadId: threadId,
+                chatId: chatId,
+              }
+            });
+            
+            logger?.info("✅ [Telegram Trigger] Workflow completed successfully", { result });
+          } catch (error) {
+            logger?.error("❌ [Telegram Trigger] Workflow failed:", error);
+            throw error;
+          }
+        },
+      }),
     ],
   },
   logger:
